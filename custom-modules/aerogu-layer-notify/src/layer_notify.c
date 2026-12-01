@@ -1,18 +1,18 @@
 /*
  * Aerogu34 レイヤー通知
  *
- * 現在の最上位レイヤー・有効レイヤーのビット列・左右の電池残量を PC のトレイツールへ伝える。
- *   (1) 独自 BLE GATT サービス: Read + Notify（暗号化リンクのみ）。
- *   (2) USB CDC ACM（ボード既定の予備ポート）: DTR が立っているときだけテキスト行を書く。
+ * 現在の最上位レイヤー・有効レイヤーのビット列・左右の電池残量を、独自の BLE GATT サービス
+ * （Read + Notify。暗号化済みのリンクだけ）で PC のトレイツール（aerogu-tray）へ伝える。
  *
- * フリーズ対策の方針（config/west.yml の注記にある事故の再発防止）:
+ * フリーズ対策の方針（config/west.yml の「通知はシステムワークキューを塞いでフリーズする」の再発防止）:
  *   ・ZMK のイベントリスナーは「送信を予約するだけ」で、決して待たない・ブロックしない。
  *   ・実際の送信は専用の作業キュー（専用スレッド）だけで行う。システムワークキューや
  *     ZMK の低優先キューは使わない。GATT 通知がバッファ待ちで長く待っても、塞がるのは
  *     この専用スレッドだけで、キー入力・Studio・USB HID には影響しない。
- *   ・CDC への書き込みは uart_fifo_fill（満杯なら捨てて即戻る）だけ。uart_poll_out は使わない。
- *     ホストが読まなくなっても、リングバッファが満杯になった分を捨てるだけで何も待たない。
- *   ・DYA Studio が使う CDC ポート（zmk,studio-rpc-uart）には一切触れない。
+ *   ・USB の CDC ポート（DYA Studio 用）には一切触れない。USB の構成（デスクリプタ）は変えない。
+ *
+ * 経路は BLE のみ。USB ケーブルだけで PC とつなぐ場合は、PC が同じキーボードへ BLE でも
+ * 接続していれば BLE の通知が届く（ZMK は USB 優先でも BLE リンクを保つ）。
  *
  * Copyright (c) 2026 Aerogu34 project. SPDX-License-Identifier: MIT
  */
@@ -22,7 +22,6 @@
 #include <zephyr/init.h>
 #include <zephyr/logging/log.h>
 #include <zephyr/sys/atomic.h>
-#include <zephyr/sys/printk.h>
 #include <zephyr/bluetooth/bluetooth.h>
 #include <zephyr/bluetooth/conn.h>
 #include <zephyr/bluetooth/gatt.h>
@@ -33,17 +32,15 @@
 #include <zmk/battery.h>
 #include <zmk/endpoints.h>
 #include <zmk/ble.h>
-#include <zmk/usb.h>
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/events/battery_state_changed.h>
 #include <zmk/events/endpoint_changed.h>
 #include <zmk/events/ble_active_profile_changed.h>
+#if IS_ENABLED(CONFIG_ZMK_USB)
+#include <zmk/usb.h>
 #include <zmk/events/usb_conn_state_changed.h>
-#include <zmk/split/central.h>
-
-#if IS_ENABLED(CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC)
-#include <zephyr/drivers/uart.h>
 #endif
+#include <zmk/split/central.h>
 
 LOG_MODULE_REGISTER(aerogu_ln, CONFIG_ZMK_LOG_LEVEL);
 
@@ -94,6 +91,7 @@ static void snapshot(struct state *s) {
     }
 #endif
 
+#if IS_ENABLED(CONFIG_ZMK_USB)
     enum zmk_usb_conn_state us = zmk_usb_get_conn_state();
     if (us != ZMK_USB_CONN_NONE) {
         s->flags |= FLAG_USB_POWERED;
@@ -101,6 +99,7 @@ static void snapshot(struct state *s) {
     if (us == ZMK_USB_CONN_HID) {
         s->flags |= FLAG_USB_HID;
     }
+#endif
 
     int p = zmk_ble_active_profile_index();
     s->profile = p < 0 ? 0 : (uint8_t)p;
@@ -181,111 +180,29 @@ static void ble_notify(const struct state *s) {
 }
 
 /* ------------------------------------------------------------------------------------------
- * (2) USB CDC ACM（ボードの予備ポート。DYA Studio のポートではない）
- * ---------------------------------------------------------------------------------------- */
-
-#if IS_ENABLED(CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC)
-
-#if DT_NODE_EXISTS(DT_NODELABEL(board_cdc_acm_uart))
-#define CDC_NODE DT_NODELABEL(board_cdc_acm_uart)
-static const struct device *const cdc_dev = DEVICE_DT_GET(CDC_NODE);
-#else
-#error "board_cdc_acm_uart ノードがありません（USB の予備 CDC ポートが無い）。AEROGU_LAYER_NOTIFY_USB_CDC=n にしてください"
-#endif
-
-static bool cdc_dtr(void) {
-    uint32_t v = 0;
-
-    if (!device_is_ready(cdc_dev)) {
-        return false;
-    }
-    if (uart_line_ctrl_get(cdc_dev, UART_LINE_CTRL_DTR, &v) != 0) {
-        return false;
-    }
-    return v != 0;
-}
-
-/* テキスト 1 行: AEL1,<layer>,<mask 16進>,<中央電池>,<左電池>,<flags 16進>,<profile>,<endpoint>,<seq>
- * 電池 255 は不明。改行は CRLF。 */
-static void cdc_write(const struct state *s) {
-    char line[80];
-    int n = snprintk(line, sizeof(line), "AEL1,%u,%08x,%u,%u,%02x,%u,%u,%u\r\n", s->layer,
-                     (unsigned int)s->mask, s->batt_c, s->batt_l, s->flags, s->profile, s->endpoint,
-                     s->seq);
-
-    if (n <= 0 || n >= (int)sizeof(line)) {
-        return;
-    }
-    /* 待たない。リングバッファに入らなかった分は捨てる（ホストが読んでいないとき）。 */
-    (void)uart_fifo_fill(cdc_dev, (const uint8_t *)line, n);
-}
-
-#endif /* CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC */
-
-/* ------------------------------------------------------------------------------------------
  * 専用の作業キュー（専用スレッド）と送信
  * ---------------------------------------------------------------------------------------- */
 
 K_THREAD_STACK_DEFINE(ln_stack, CONFIG_AEROGU_LAYER_NOTIFY_THREAD_STACK_SIZE);
 static struct k_work_q ln_work_q;
-static struct k_work_delayable ln_event_work; /* 状態が変わった: BLE と CDC の両方へ送る */
-#if IS_ENABLED(CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC)
-static struct k_work_delayable ln_usb_work; /* USB 接続中だけ: DTR の見張りと定期送信（CDC のみ） */
-#endif
+static struct k_work_delayable ln_work;
 static bool ln_started;
-
-#if IS_ENABLED(CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC)
-static void usb_watch_schedule(uint32_t delay_ms) {
-    (void)k_work_reschedule_for_queue(&ln_work_q, &ln_usb_work, K_MSEC(delay_ms));
-}
-#endif
 
 static void request_send(uint32_t delay_ms) {
     if (!ln_started) {
         return;
     }
     /* 予約し直す（連続した変化は最後の 1 回にまとまる）。待たない。 */
-    (void)k_work_reschedule_for_queue(&ln_work_q, &ln_event_work, K_MSEC(delay_ms));
+    (void)k_work_reschedule_for_queue(&ln_work_q, &ln_work, K_MSEC(delay_ms));
 }
 
-static void ln_event_handler(struct k_work *w) {
+static void ln_work_handler(struct k_work *w) {
     struct state s;
 
     ARG_UNUSED(w);
     snapshot(&s);
     ble_notify(&s);
-#if IS_ENABLED(CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC)
-    if (cdc_dtr()) {
-        cdc_write(&s);
-    }
-    if (zmk_usb_get_conn_state() != ZMK_USB_CONN_NONE) {
-        usb_watch_schedule(CONFIG_AEROGU_LAYER_NOTIFY_USB_POLL_MS); /* 見張りの開始（または継続） */
-    }
-#endif
 }
-
-#if IS_ENABLED(CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC)
-static void ln_usb_handler(struct k_work *w) {
-    ARG_UNUSED(w);
-
-    if (zmk_usb_get_conn_state() == ZMK_USB_CONN_NONE) {
-        /* USB が抜かれた。見張りをやめる（次の USB 接続イベントで再開） */
-        return;
-    }
-
-    bool dtr = cdc_dtr();
-
-    if (dtr) {
-        struct state s;
-
-        /* ポートが開かれた直後と、その後は定期的に（PC 側の生存確認用）。BLE へは送らない。 */
-        snapshot(&s);
-        cdc_write(&s);
-    }
-    usb_watch_schedule(dtr ? CONFIG_AEROGU_LAYER_NOTIFY_USB_KEEPALIVE_MS
-                           : CONFIG_AEROGU_LAYER_NOTIFY_USB_POLL_MS);
-}
-#endif
 
 /* ------------------------------------------------------------------------------------------
  * ZMK イベント（予約するだけ。ブロックしない）
@@ -305,7 +222,7 @@ ZMK_SUBSCRIPTION(aerogu_layer_notify, zmk_peripheral_battery_state_changed);
 #endif
 ZMK_SUBSCRIPTION(aerogu_layer_notify, zmk_endpoint_changed);
 ZMK_SUBSCRIPTION(aerogu_layer_notify, zmk_ble_active_profile_changed);
-#if IS_ENABLED(CONFIG_USB_DEVICE_STACK)
+#if IS_ENABLED(CONFIG_ZMK_USB)
 ZMK_SUBSCRIPTION(aerogu_layer_notify, zmk_usb_conn_state_changed);
 #endif
 
@@ -314,13 +231,8 @@ static int ln_init(void) {
 
     k_work_queue_start(&ln_work_q, ln_stack, K_THREAD_STACK_SIZEOF(ln_stack),
                        K_LOWEST_APPLICATION_THREAD_PRIO, &qcfg);
-    k_work_init_delayable(&ln_event_work, ln_event_handler);
-#if IS_ENABLED(CONFIG_AEROGU_LAYER_NOTIFY_USB_CDC)
-    k_work_init_delayable(&ln_usb_work, ln_usb_handler);
-#endif
+    k_work_init_delayable(&ln_work, ln_work_handler);
     ln_started = true;
-    /* 起動後に 1 回、現在値を作る。USB が既に繋がっていれば見張りもここから始まる */
-    request_send(1000);
     return 0;
 }
 
