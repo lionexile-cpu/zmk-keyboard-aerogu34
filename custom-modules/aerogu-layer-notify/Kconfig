@@ -1,0 +1,22 @@
+# Aerogu34 レイヤー通知。右（セントラル）側だけで有効にする。
+
+config AEROGU_LAYER_NOTIFY
+    bool "Aerogu34: 現在レイヤーと電池を PC へ通知する"
+    depends on ZMK_SPLIT_ROLE_CENTRAL && ZMK_BLE
+    default n
+    help
+      現在の最上位レイヤー・有効レイヤーのビット列・左右の電池残量を、
+      独自の BLE GATT サービス（Notify/Read）で PC に伝える。送信は専用スレッドだけで行い、
+      システムワークキューと ZMK のイベント処理スレッドは決して塞がない。USB の構成は変えない。
+
+if AEROGU_LAYER_NOTIFY
+
+config AEROGU_LAYER_NOTIFY_THREAD_STACK_SIZE
+    int "通知スレッドのスタックサイズ"
+    default 2048
+
+config AEROGU_LAYER_NOTIFY_DEBOUNCE_MS
+    int "状態変化から送信までの待ち時間 (ms)。連続した変化を 1 回にまとめる"
+    default 15
+
+endif # AEROGU_LAYER_NOTIFY

@@ -76,10 +76,12 @@ jobs:
           # source-of-self errors and "zephyr_linker already configured".
           # BOARD_ROOT only adds the boards/ search path; it leaves the
           # workspace out of Zephyr's module list and avoids the conflict.
+          # In-repo modules live in custom-modules/<name> (NOT modules/, which west
+          # uses for HALs) and are registered individually via ZMK_EXTRA_MODULES.
           west build -s zmk/app -p -b ${{ matrix.board }} \
             -- -DSHIELD="${SHIELD}" \
             -DBOARD_ROOT="${GITHUB_WORKSPACE}" \
-            -DZMK_CONFIG="${GITHUB_WORKSPACE}/config" \
+            -DZMK_CONFIG="${GITHUB_WORKSPACE}/config"             -DZMK_EXTRA_MODULES="${GITHUB_WORKSPACE}/custom-modules/aerogu-layer-notify" \
             ${EXTRA_ARGS} ${CMAKE_ARGS}
 
       - name: Rename artifact
