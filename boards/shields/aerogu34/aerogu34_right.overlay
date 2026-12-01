@@ -79,12 +79,23 @@
 };
 
 /* ポインター加速 (DYA Studio の詳細設定 ptr_accel から変更可)
- * ゆっくり: 等倍(従来どおりの精密さ) / 素早く: 最大2倍。間はなめらかにつなぐ。 */
+ * 2026-12-01 見直し: ウルトラワイド/デュアルモニターとExcelの両立。
+ *   ゆっくり: 0.9倍(セル単位の精密操作) / 素早く弾く: 最大7倍(1回でウルトラワイドを横断)。
+ *   加速は600 counts/s から(数セル程度の移動では加速しない)。
+ * スクロール: ゆっくりは等倍(約2.5mmで1ノッチ)、速く回すと最大4倍。
+ *   素早く弾いて止めると慣性で減速しながら続く(100msごとに速さ50%を保持)。
+ *   ボールに触れるかキーを押すと止まる。 */
 &zip_pointer_accel {
-    min-percent = <100>;
-    max-percent = <200>;
-    speed-low = <400>;
+    min-percent = <90>;
+    max-percent = <700>;
+    speed-low = <600>;
     speed-high = <3000>;
+    scroll-min-percent = <100>;
+    scroll-max-percent = <400>;
+    scroll-speed-low = <150>;
+    scroll-speed-high = <700>;
+    scroll-inertia = <50>;
+    scroll-inertia-speed = <500>;
 };
 
 &spi0 {
