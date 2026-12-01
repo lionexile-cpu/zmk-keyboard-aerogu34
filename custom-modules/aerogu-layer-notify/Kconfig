@@ -1,0 +1,43 @@
+# Aerogu34 レイヤー通知。右（セントラル）側だけで有効にする。
+
+config AEROGU_LAYER_NOTIFY
+    bool "Aerogu34: 現在レイヤーと電池を PC へ通知する"
+    depends on ZMK_SPLIT_ROLE_CENTRAL && ZMK_BLE
+    default n
+    help
+      現在の最上位レイヤー・有効レイヤーのビット列・左右の電池残量を、
+      (1) 独自の BLE GATT サービス（Notify/Read）と
+      (2) USB CDC ACM の予備ポート（DTR が立っているときだけテキスト行を出力）
+      で PC に伝える。送信は専用スレッドだけで行い、システムワークキューと
+      ZMK のイベント処理スレッドは決して塞がない。
+
+if AEROGU_LAYER_NOTIFY
+
+config AEROGU_LAYER_NOTIFY_THREAD_STACK_SIZE
+    int "通知スレッドのスタックサイズ"
+    default 2048
+
+config AEROGU_LAYER_NOTIFY_DEBOUNCE_MS
+    int "状態変化から送信までの待ち時間 (ms)。連続した変化を 1 回にまとめる"
+    default 15
+
+config AEROGU_LAYER_NOTIFY_USB_CDC
+    bool "USB CDC ACM（ボードの予備ポート）へテキスト行を出力する"
+    depends on ZMK_USB && USB_CDC_ACM && UART_LINE_CTRL
+    default y
+    help
+      ボード既定の board_cdc_acm_uart を使う。DYA Studio 用の CDC ポートは使わない。
+      DTR が立っている（PC のツールが開いている）ときだけ書き込み、
+      書き込みは uart_fifo_fill（満杯なら捨てる）で、待たない。
+
+config AEROGU_LAYER_NOTIFY_USB_KEEPALIVE_MS
+    int "USB の定期送信間隔 (ms)。PC 側の生存確認に使う"
+    depends on AEROGU_LAYER_NOTIFY_USB_CDC
+    default 1000
+
+config AEROGU_LAYER_NOTIFY_USB_POLL_MS
+    int "USB で DTR（ポートが開かれたか）を確かめる間隔 (ms)。USB 接続中だけ動く"
+    depends on AEROGU_LAYER_NOTIFY_USB_CDC
+    default 500
+
+endif # AEROGU_LAYER_NOTIFY

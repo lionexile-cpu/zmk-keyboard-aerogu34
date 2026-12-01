@@ -1,0 +1,4 @@
+name: aerogu-layer-notify
+build:
+  cmake: .
+  kconfig: Kconfig
