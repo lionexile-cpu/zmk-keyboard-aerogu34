@@ -145,10 +145,10 @@ manifest:
       revision: e85b6b3532c5617960cdf6dfc0784ab0ff234986
     # ポインター加速 (2026-11-27追加)
     # 速度に応じてトラックボールの移動量を変える。DYA Studio の詳細設定 (ptr_accel) から調整可。
-    # 2026-12-01: スクロールの加速と慣性を追加。
+    # 2026-12-01: スクロールの加速と慣性を追加。速度は直近60msの移動量で測る(誤加速対策)。
     - name: zmk-feature-pointer-accel
       remote: bakajaan
-      revision: 685085153cd88bdb88673c5f1dcfa8cbd9f16190
+      revision: ffedc5c49c57110ad469dd4e35d5c2a450e5c38c
     # 共通キーマップ定義(jisaku_1 / aerogu34で共有・main追従)
     - name: zmk-keymap-common
       remote: bakajaan
